@@ -77,7 +77,7 @@ export default function Home() {
   const hasResults = events.length > 0
 
   return (
-    <main className="min-h-screen bg-zinc-950 text-white">
+    <main className="min-h-screen text-white">
 
       {/* Nav */}
       <nav className="border-b border-zinc-800/60 px-6 py-4 flex items-center gap-3">
