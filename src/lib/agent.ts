@@ -1,7 +1,7 @@
-import Anthropic from '@anthropic-ai/sdk'
-import { TOOLS, executeTool } from './tools'
+import { GoogleGenerativeAI } from '@google/generative-ai'
+import { FUNCTION_DECLARATIONS, executeTool } from './tools'
 
-const anthropic = new Anthropic({ apiKey: process.env.ANTHROPIC_API_KEY })
+const genAI = new GoogleGenerativeAI(process.env.GEMINI_API_KEY!)
 
 export type AgentEvent =
   | { type: 'tool_call';   tool: string; input: Record<string, unknown> }
@@ -25,7 +25,6 @@ Use the available tools to explore the repository before writing. Suggested orde
 2. get_file_tree → map the structure
 3. read_file on key files (package.json, README, main entry points, core logic)
 4. get_recent_commits → understand activity
-5. get_pull_requests → see pending work (optional)
 
 Be specific. Reference actual file names. Keep the tone professional but direct.`
 
@@ -34,55 +33,50 @@ export async function runAgent(
   repo: string,
   onEvent: (event: AgentEvent) => void
 ): Promise<void> {
-  const messages: Anthropic.MessageParam[] = [
-    {
-      role: 'user',
-      content: `Analyze this GitHub repository: https://github.com/${owner}/${repo}`,
-    },
-  ]
+  const model = genAI.getGenerativeModel({
+    model:             'gemini-2.0-flash',
+    systemInstruction: SYSTEM_PROMPT,
+    tools:             [{ functionDeclarations: FUNCTION_DECLARATIONS }],
+  })
 
+  const chat = model.startChat()
   const MAX_TURNS = 12
 
-  for (let turn = 0; turn < MAX_TURNS; turn++) {
-    const response = await anthropic.messages.create({
-      model:      'claude-sonnet-4-6',
-      max_tokens: 4096,
-      system:     SYSTEM_PROMPT,
-      tools:      TOOLS,
-      messages,
-    })
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  let message: any = `Analyze this GitHub repository: https://github.com/${owner}/${repo}`
 
-    // Emit text blocks
-    for (const block of response.content) {
-      if (block.type === 'text' && block.text.trim()) {
-        onEvent({ type: 'text', content: block.text })
-      }
+  for (let turn = 0; turn < MAX_TURNS; turn++) {
+    const result   = await chat.sendMessage(message)
+    const response = result.response
+    const calls    = response.functionCalls()
+
+    // No more tool calls — emit final text and stop
+    if (!calls?.length) {
+      const text = response.text()
+      if (text.trim()) onEvent({ type: 'text', content: text })
+      break
     }
 
-    if (response.stop_reason !== 'tool_use') break
+    // Execute each tool call, collect responses
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const parts: any[] = []
 
-    // Execute tool calls
-    const toolResults: Anthropic.ToolResultBlockParam[] = []
-
-    for (const block of response.content) {
-      if (block.type !== 'tool_use') continue
-
-      const input = block.input as Record<string, unknown>
-      onEvent({ type: 'tool_call', tool: block.name, input })
+    for (const fc of calls) {
+      const input = fc.args as Record<string, unknown>
+      onEvent({ type: 'tool_call', tool: fc.name, input })
 
       try {
-        const result = await executeTool(block.name, input)
-        const preview = result.length > 300 ? result.slice(0, 300) + '…' : result
-        onEvent({ type: 'tool_result', tool: block.name, preview })
-        toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: result })
+        const output  = await executeTool(fc.name, input)
+        const preview = output.length > 300 ? output.slice(0, 300) + '…' : output
+        onEvent({ type: 'tool_result', tool: fc.name, preview })
+        parts.push({ functionResponse: { name: fc.name, response: { result: output } } })
       } catch (err) {
-        const message = err instanceof Error ? err.message : String(err)
-        onEvent({ type: 'tool_result', tool: block.name, preview: `Error: ${message}` })
-        toolResults.push({ type: 'tool_result', tool_use_id: block.id, content: `Error: ${message}`, is_error: true })
+        const msg = err instanceof Error ? err.message : String(err)
+        onEvent({ type: 'tool_result', tool: fc.name, preview: `Error: ${msg}` })
+        parts.push({ functionResponse: { name: fc.name, response: { error: msg } } })
       }
     }
 
-    messages.push({ role: 'assistant', content: response.content })
-    messages.push({ role: 'user',      content: toolResults })
+    message = parts
   }
 }

@@ -1,15 +1,15 @@
-import Anthropic from '@anthropic-ai/sdk'
+import type { FunctionDeclaration } from '@google/generative-ai'
 import { fetchGitHub } from '../github'
 
-// ── Tool definitions for the Anthropic API ───────────────────────────────────
-
-export const TOOLS: Anthropic.Tool[] = [
+// ── Gemini function declarations ──────────────────────────────────────────────
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export const FUNCTION_DECLARATIONS: FunctionDeclaration[] = ([
   {
     name: 'get_repo_info',
     description:
       'Gets metadata about a GitHub repo: description, language, stars, topics, open issues, license, default branch.',
-    input_schema: {
-      type: 'object' as const,
+    parameters: {
+      type: 'object',
       properties: {
         owner: { type: 'string', description: 'Repo owner or organization' },
         repo:  { type: 'string', description: 'Repository name' },
@@ -21,12 +21,12 @@ export const TOOLS: Anthropic.Tool[] = [
     name: 'get_file_tree',
     description:
       'Returns the full file and folder tree of a repository. Use this first to understand the project structure.',
-    input_schema: {
-      type: 'object' as const,
+    parameters: {
+      type: 'object',
       properties: {
         owner:  { type: 'string' },
         repo:   { type: 'string' },
-        branch: { type: 'string', description: 'Branch name (optional, defaults to default branch)' },
+        branch: { type: 'string', description: 'Branch name (optional, defaults to HEAD)' },
       },
       required: ['owner', 'repo'],
     },
@@ -34,9 +34,9 @@ export const TOOLS: Anthropic.Tool[] = [
   {
     name: 'read_file',
     description:
-      'Reads the content of a specific file. Use for key files: package.json, main entry points, config files, core logic.',
-    input_schema: {
-      type: 'object' as const,
+      'Reads the content of a specific file. Use for key files: package.json, README, main entry points, core logic.',
+    parameters: {
+      type: 'object',
       properties: {
         owner: { type: 'string' },
         repo:  { type: 'string' },
@@ -49,8 +49,8 @@ export const TOOLS: Anthropic.Tool[] = [
     name: 'get_recent_commits',
     description:
       'Gets the last N commits: message, author, date. Reveals development velocity and areas of active change.',
-    input_schema: {
-      type: 'object' as const,
+    parameters: {
+      type: 'object',
       properties: {
         owner: { type: 'string' },
         repo:  { type: 'string' },
@@ -63,17 +63,18 @@ export const TOOLS: Anthropic.Tool[] = [
     name: 'get_pull_requests',
     description:
       'Gets open and recently merged pull requests. Shows collaboration patterns and pending work.',
-    input_schema: {
-      type: 'object' as const,
+    parameters: {
+      type: 'object',
       properties: {
         owner: { type: 'string' },
         repo:  { type: 'string' },
-        state: { type: 'string', enum: ['open', 'closed', 'all'], description: 'PR state filter' },
+        state: { type: 'string', description: 'PR state: open | closed | all' },
       },
       required: ['owner', 'repo'],
     },
   },
-]
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+] as any[]) as FunctionDeclaration[]
 
 // ── Tool execution ────────────────────────────────────────────────────────────
 
@@ -84,22 +85,20 @@ export async function executeTool(name: string, input: ToolInput): Promise<strin
 
   switch (name) {
     case 'get_repo_info': {
-      const data = await fetchGitHub<Record<string, unknown>>(
-        `/repos/${owner}/${repo}`
-      )
+      const data = await fetchGitHub<Record<string, unknown>>(`/repos/${owner}/${repo}`)
       return JSON.stringify({
-        description:       data.description,
-        language:          data.language,
-        stars:             data.stargazers_count,
-        forks:             data.forks_count,
-        open_issues:       data.open_issues_count,
-        topics:            data.topics,
-        license:           (data.license as { name?: string } | null)?.name ?? null,
-        default_branch:    data.default_branch,
-        created_at:        data.created_at,
-        updated_at:        data.updated_at,
-        size_kb:           data.size,
-        visibility:        data.visibility,
+        description:    data.description,
+        language:       data.language,
+        stars:          data.stargazers_count,
+        forks:          data.forks_count,
+        open_issues:    data.open_issues_count,
+        topics:         data.topics,
+        license:        (data.license as { name?: string } | null)?.name ?? null,
+        default_branch: data.default_branch,
+        created_at:     data.created_at,
+        updated_at:     data.updated_at,
+        size_kb:        data.size,
+        visibility:     data.visibility,
       }, null, 2)
     }
 
@@ -116,9 +115,8 @@ export async function executeTool(name: string, input: ToolInput): Promise<strin
     }
 
     case 'read_file': {
-      const path = input.path as string
-      const data = await fetchGitHub<{ content?: string; encoding?: string }>(
-        `/repos/${owner}/${repo}/contents/${path}`
+      const data = await fetchGitHub<{ content?: string }>(
+        `/repos/${owner}/${repo}/contents/${input.path as string}`
       )
       if (!data.content) return '(empty file)'
       const content = Buffer.from(data.content, 'base64').toString('utf-8')
@@ -145,21 +143,18 @@ export async function executeTool(name: string, input: ToolInput): Promise<strin
     case 'get_pull_requests': {
       const state = (input.state as string | undefined) ?? 'open'
       const prs = await fetchGitHub<Array<{
-        number: number
-        title: string
-        state: string
-        user: { login: string }
-        created_at: string
+        number: number; title: string; state: string
+        user: { login: string }; created_at: string
         labels: Array<{ name: string }>
       }>>(`/repos/${owner}/${repo}/pulls?state=${state}&per_page=10`)
       return JSON.stringify(
         prs.map(p => ({
-          number:   p.number,
-          title:    p.title,
-          state:    p.state,
-          author:   p.user.login,
-          created:  p.created_at,
-          labels:   p.labels.map(l => l.name),
+          number:  p.number,
+          title:   p.title,
+          state:   p.state,
+          author:  p.user.login,
+          created: p.created_at,
+          labels:  p.labels.map(l => l.name),
         })),
         null, 2
       )
